@@ -8,9 +8,11 @@
 
 Start from a fresh checkout with Python 3.11 or later (tested with 3.12). The example constructs its own signals. You don't need to download data, fit a study cohort, or have a GPU.
 
+On Windows, start from a short local path. Deeply nested ZIP extraction folders can trigger `WinError 206` while building a wheel. If that happens, put the checkout in a short folder such as `D:\respi` and run the install there.
+
 ```bash
-git clone https://github.com/aeqby770/target-period-source-assignment.git
-cd target-period-source-assignment
+git clone https://github.com/aeqby770/target-period-source-assignment.git respi
+cd respi
 python -m pip install ./software
 python examples/clock_invariance_example.py
 ```
