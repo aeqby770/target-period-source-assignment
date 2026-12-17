@@ -255,7 +255,7 @@ def physical_autocorrelation(values,mask,time_axis,period):
     return output
 
 
-def observations(frame):
+def observations(frame, *, require_peers=True):
     """Keep all supplied observations and expose their actual missingness."""
     wide=frame.pivot(index="trace_id",columns="x",values="signal_y").sort_index(axis=1)
     meta=frame[["trace_id","run","condition"]].drop_duplicates().set_index("trace_id").loc[wide.index]
@@ -265,7 +265,8 @@ def observations(frame):
     assert np.all(count>=8) and np.all(np.diff(time_axis)>0)
     code,runs=pd.factorize(meta.run,sort=True)
     membership=(np.arange(len(runs))[:,None]==code[None]).astype(float)
-    assert np.all(membership.sum(axis=1)>1)
+    if require_peers:
+        assert np.all(membership.sum(axis=1)>1)
     return {"time":time_axis,"signal":wide.fillna(0).to_numpy(dtype=float),"mask":mask,
         "count":count,"metadata":meta,"run_index":code,"runs":np.asarray(runs,dtype=str),
         "membership":membership,"average":membership/membership.sum(axis=1)[:,None]}

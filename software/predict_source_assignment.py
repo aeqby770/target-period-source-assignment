@@ -1,7 +1,7 @@
 """Predict target periods from observations using a fitted model archive."""
 from pathlib import Path
 import os,argparse,sys
-CONFIG={"paths":{"root":Path(__file__).resolve().parents[1],"model":Path(__file__).resolve().parents[1]/"results/0.3.1/unified_model.npz"},"threads":os.cpu_count(),"plot":{},"control_condition":"control"}
+CONFIG={"paths":{"root":Path(__file__).resolve().parents[1],"model":Path(__file__).resolve().parents[1]/"results/0.4.0-dev/source_states/native_source_own_role_deployment.npz"},"threads":os.cpu_count(),"plot":{},"control_condition":"control"}
 os.environ["OMP_NUM_THREADS"]=str(CONFIG["threads"])
 os.environ["OPENBLAS_NUM_THREADS"]=str(CONFIG["threads"])
 os.environ["MKL_NUM_THREADS"]=str(CONFIG["threads"])
@@ -39,9 +39,24 @@ parser.add_argument("--mean-readout",choices=["full","calibrated","source"],defa
     help="Legacy 0.2.4 mean-stage readout; unified controls use --variant")
 parser.add_argument("--period-composition",choices=["bounded","unbounded"],default="bounded",
     help="Legacy 0.2.4 support projection; unified controls use --variant")
+parser.add_argument("--streaming",action="store_true",help="Stream complete cohorts with current temporal-source models")
+parser.add_argument("--stream-rows-per-chunk",type=int,default=1024)
 args=parser.parse_args()
 output_path=args.output
 saved=np.load(args.model,allow_pickle=False)
+if (str(saved.get("schema","")).startswith("respi_hb_") or str(saved.get("schema",""))=="respi_unified_source_graph_v1") and str(saved.get("source_transfer_operator","")) in {"paired_linear_temporal","adaptive_bilinear","conditional_source_covariance","reference_qrs_renewal","reference_circular_phase","reference_spectral_density","reference_conditional_wave_density","reference_multichannel_schur_gp","reference_source_graph"}:
+    from respi_joint_generator import predict_temporal_source_file
+    units={"s":1.,"min":60.,"h":3600.,"d":86400.}
+    factor=1. if args.time_unit is None else units[args.time_unit]/units[str(saved["time_unit"])]
+    if args.period_min is not None:
+        assert np.isclose(args.period_min*factor,saved["period"].min(),rtol=1e-10,atol=1e-12), "Period bounds must match the fitted physical grid."
+    if args.period_max is not None:
+        assert np.isclose(args.period_max*factor,saved["period"].max(),rtol=1e-10,atol=1e-12), "Period bounds must match the fitted physical grid."
+    saved.close()
+    predict_temporal_source_file(args.model,args.output,input_path=args.input,
+        cases=[0 if args.case<0 else args.case],input_time_unit=args.time_unit,device=args.device,
+        streaming=args.streaming,stream_rows_per_chunk=args.stream_rows_per_chunk)
+    raise SystemExit(0)
 if str(saved.get("measurement_kind",""))=="shared_landmark_renewal":
     from source_assignment_distribution import shared_landmark_observations,load_shared_landmark_renewal_model,predict_shared_landmark_renewal,_shared_landmark_unit_seconds
     model=load_shared_landmark_renewal_model(args.model)

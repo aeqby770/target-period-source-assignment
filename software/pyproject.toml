@@ -4,15 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "target-period-source-assignment"
-version = "0.3.1"
+version = "0.4.0.dev1"
 description = "Source-role assignment for target periods and treatment readouts"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {file = "LICENSE"}
-dependencies = ["numpy", "pandas", "scipy>=1.15.3", "torch>=2.0", "pyarrow", "scikit-learn==1.8.0", "joblib==1.5.2"]
+dependencies = ["numpy", "pandas", "scipy>=1.15.3", "torch>=2.0", "pyarrow", "scikit-learn==1.8.0", "joblib==1.5.2", "threadpoolctl>=3.1.0", "numba"]
+
+[project.scripts]
+respi = "respi:main"
 
 [project.optional-dependencies]
 reproduce = ["matplotlib", "Pillow"]
 
 [tool.setuptools]
-py-modules = ["predict_source_assignment", "source_assignment_unified", "source_assignment_core", "source_assignment_distribution", "source_amplitude_normalization", "source_correlated_geometry", "period_support"]
+py-modules = ["respi", "respi_quotient", "respi_joint_trajectory", "predict_source_assignment", "source_assignment_unified", "source_assignment_core", "source_assignment_distribution", "source_amplitude_normalization", "source_correlated_geometry", "period_support", "predict_respi_temporal_source", "respi_joint_generator", "respi_hb_exact", "respi_hb_model", "respi_hb_observation", "respi_event_observation", "respi_source_schur_sensor", "respi_conditional_source_density", "respi_adaptive_source", "respi_source_covariance", "respi_source_graph"]

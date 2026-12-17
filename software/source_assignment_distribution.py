@@ -145,11 +145,14 @@ def _shared_landmark_preprocess(data,period_max,measurement_count=None,feature_o
         value=periodic[rows][:,observed];actual=time[observed]
         if len(actual)<2:
             return value,actual,observed
-        if not options.get("cross_sensor_whitening",True):
+        if not options.get("mixing_invariant_gram",False) and not options.get("canonical_temporal_axes",False) and not options.get("cross_sensor_whitening",True):
             value=value-value.mean(1)[:,None]
             rms=np.sqrt(np.mean(value**2,axis=1))
             white=np.divide(value,rms[:,None],out=np.zeros_like(value),where=rms[:,None]>0.)
             return white,actual,observed
+        # Common-layout covariance whitening; mixing_invariant_gram and
+        # canonical_temporal_axes force this branch even when legacy
+        # cross_sensor_whitening=False.
         covariance=value@value.T/len(actual)
         eigen,vector=np.linalg.eigh(covariance)
         keep=eigen>np.finfo(float).eps*channels*eigen[-1]
@@ -163,6 +166,11 @@ def _shared_landmark_preprocess(data,period_max,measurement_count=None,feature_o
         "source_names":names,"time":time,"measurement_count":channels,"coordinate_topology":np.asarray("synchronous_physical_sensors")}
 
 
+SHARED_LANDMARK_GRAM_LAYOUT=np.asarray([
+    "gram_signal_signal","gram_signal_derivative","gram_signal_curvature",
+    "gram_derivative_derivative","gram_derivative_curvature","gram_curvature_curvature"])
+
+
 def _shared_landmark_feature_source(values,time,shape_sigma,temporal_lags,signed=False,feature_options=None):
     """Polarity/scale-invariant source features at actual observed timestamps.
 
@@ -172,9 +180,16 @@ def _shared_landmark_feature_source(values,time,shape_sigma,temporal_lags,signed
     """
     from scipy.ndimage import gaussian_filter1d
     options={} if feature_options is None else feature_options
+    gram_features=bool(options.get("mixing_invariant_gram",False))
+    canonical_axes=bool(options.get("canonical_temporal_axes",False))
+    canonical_signed=bool(options.get("canonical_signed_features",False))
+    signed=signed or canonical_signed
+    assert not (gram_features and canonical_axes), "mixing_invariant_gram and canonical_temporal_axes are mutually exclusive"
     channels,count=values.shape
     energy_dimensions=3 if options.get("derivative_curvature_energy",True) else 1
     if count<2:
+        if gram_features:
+            return np.zeros((count,6*len(temporal_lags)),dtype=np.float32)
         return np.empty((count,len(temporal_lags)*((5 if signed else 2)*channels+energy_dimensions)),dtype=np.float32)
     step=np.diff(time);cadence=float(np.median(step));sigma=float(shape_sigma)/cadence
     regular=np.allclose(step,cadence,rtol=1e-9,atol=cadence*1e-9)
@@ -194,10 +209,32 @@ def _shared_landmark_feature_source(values,time,shape_sigma,temporal_lags,signed
         denominator=weight.sum(1)
         derivative=np.einsum("tk,ctk->ct",-x*weight,y[:,index],optimize=True)/denominator[None]
         curvature=np.einsum("tk,ctk->ct",(x*x-1.)*weight,y[:,index],optimize=True)/denominator[None]
-    energy=np.stack([np.sum(values**2,axis=0),np.sum(derivative**2,axis=0),np.sum(curvature**2,axis=0)],axis=-1)
-    if not options.get("derivative_curvature_energy",True):
-        energy=energy[:,:1]
-    base=np.concatenate([values.T,abs(values).T,(values**2).T,derivative.T,curvature.T,energy],axis=-1).astype(np.float32) if signed else np.concatenate([abs(values).T,(values**2).T,energy],axis=-1).astype(np.float32)
+    if canonical_axes:
+        # Complete temporal-roughness basis of this No window.  All C
+        # derivative-covariance axes are retained (no Gram compression, no
+        # eigenvalue threshold); the same orthogonal U rotates signal,
+        # derivative and curvature so their coordinates share one frame.
+        covariance=derivative@derivative.T/count
+        eigen,vector=np.linalg.eigh(covariance)
+        vector=vector[:,np.argsort(eigen)[::-1]]
+        values=vector.T@values;derivative=vector.T@derivative;curvature=vector.T@curvature
+        if canonical_signed:
+            polarity=np.sign(values[np.arange(channels),np.argmax(np.abs(values),axis=1)])
+            polarity=np.where(polarity==0.,1.,polarity)
+            values=values*polarity[:,None];derivative=derivative*polarity[:,None];curvature=curvature*polarity[:,None]
+    if gram_features:
+        # For invertible lead mixing A, whitening with the transformed No
+        # covariance gives W_A A = O W_base with O orthogonal, so these six
+        # <z_a,z_b> Gram products are invariant (full-rank/common-layout case).
+        stacked=np.stack([values,derivative,curvature],axis=0)
+        gram=np.einsum("act,bct->tab",stacked,stacked,optimize=True)
+        base=np.stack([gram[:,0,0],gram[:,0,1],gram[:,0,2],
+                       gram[:,1,1],gram[:,1,2],gram[:,2,2]],axis=-1).astype(np.float32)
+    else:
+        energy=np.stack([np.sum(values**2,axis=0),np.sum(derivative**2,axis=0),np.sum(curvature**2,axis=0)],axis=-1)
+        if not options.get("derivative_curvature_energy",True):
+            energy=energy[:,:1]
+        base=np.concatenate([values.T,abs(values).T,(values**2).T,derivative.T,curvature.T,energy],axis=-1).astype(np.float32) if signed else np.concatenate([abs(values).T,(values**2).T,energy],axis=-1).astype(np.float32)
     samples=np.rint(np.asarray(temporal_lags)/cadence).astype(int)
     exact=regular and np.allclose(np.asarray(temporal_lags)/cadence,samples,rtol=0.,atol=1e-8)
     def lagged(item):
@@ -349,16 +386,27 @@ def fit_shared_landmark_renewal(data,reference,qualified,training_source,indepen
     reference_intervals may retain boundary-owned intervals from the original
     mean-period definition. Only allowed training sources enter supervision.
     All observed training timestamp vectors are used, including full binning.
-    feature_options: cross_sensor_whitening, temporal_neighborhood and
-    derivative_curvature_energy. The default retains sensor coordinates via
+    feature_options: cross_sensor_whitening, temporal_neighborhood,
+    derivative_curvature_energy, canonical_temporal_axes and
+    mixing_invariant_gram. The default retains sensor coordinates via
     independent center/RMS (cross_sensor_whitening=False); both temporal and
-    derivative/curvature features remain enabled. measurement_options:
+    derivative/curvature features remain enabled. canonical_temporal_axes=True
+    forces per-source No covariance whitening and rotates signal, derivative
+    and curvature onto the complete derivative-covariance eigenbasis per lag.
+    mixing_invariant_gram=True forces the same whitening and emits only the six
+    <signal,derivative,curvature> Gram products per lag. The two switches are
+    mutually exclusive.
+    measurement_options:
     missed_clutter=True and foreground_prior="reference". Saved options are
     used by the same predictor; these ablations have shared-source scope.
     """
     from pathlib import Path
     import joblib,json
     feature_options={"cross_sensor_whitening":False,"temporal_neighborhood":True,"derivative_curvature_energy":True}|({} if feature_options is None else dict(feature_options))
+    if feature_options.get("mixing_invariant_gram",False) and feature_options.get("canonical_temporal_axes",False):
+        raise ValueError("mixing_invariant_gram and canonical_temporal_axes are mutually exclusive")
+    if feature_options.get("mixing_invariant_gram",False) or feature_options.get("canonical_temporal_axes",False):
+        feature_options["cross_sensor_whitening"]=True
     measurement_options={"missed_clutter":True,"foreground_prior":"reference"}|({} if measurement_options is None else dict(measurement_options))
     lag_factors=np.arange(-2,3) if feature_options.get("temporal_neighborhood",True) else np.asarray([0])
     from scipy.fft import rfft,irfft,next_fast_len
@@ -393,8 +441,15 @@ def fit_shared_landmark_renewal(data,reference,qualified,training_source,indepen
     times=np.full((len(cases),sources,max_events),np.nan);event_count=np.zeros((len(cases),sources),dtype=int)
     event_score=np.full((len(cases),sources,len(time)),np.nan,dtype=np.float32)
     fit_seconds=np.empty(len(cases));path=Path(detector_path).resolve()
-    energy_layout=["space_energy","derivative_energy","curvature_energy"] if feature_options.get("derivative_curvature_energy",True) else ["space_energy"]
-    layout=np.asarray([part+str(channel) for part in ["abs_lead_","square_lead_"] for channel in range(channels)]+energy_layout)
+    if feature_options.get("mixing_invariant_gram",False):
+        layout=SHARED_LANDMARK_GRAM_LAYOUT
+    else:
+        energy_layout=["space_energy","derivative_energy","curvature_energy"] if feature_options.get("derivative_curvature_energy",True) else ["space_energy"]
+        if feature_options.get("canonical_signed_features",False):
+            prefixes=["canonical_temporal_axis_","abs_canonical_temporal_axis_","square_canonical_temporal_axis_","derivative_canonical_temporal_axis_","curvature_canonical_temporal_axis_"]
+        else:
+            prefixes=["abs_canonical_temporal_axis_","square_canonical_temporal_axis_"] if feature_options.get("canonical_temporal_axes",False) else ["abs_lead_","square_lead_"]
+        layout=np.asarray([part+str(channel) for part in prefixes for channel in range(channels)]+energy_layout)
     def one_case(position):
         started=clock.perf_counter();take=np.flatnonzero(train[position]);shapes=[];scatter=[]
         def teacher(source):
@@ -518,6 +573,9 @@ def fit_shared_landmark_renewal(data,reference,qualified,training_source,indepen
         "feature_options_json":np.asarray(json.dumps(feature_options,sort_keys=True)),"measurement_options_json":np.asarray(json.dumps(measurement_options,sort_keys=True)),
         "ablation_field_scope":np.asarray("shared-source"),"fit_seconds":fit_seconds,"success":np.asarray(optimized.success),
         "source_probability":source_probability,"source_period":source_probability@period,"source_log_likelihood":curves}
+    if feature_options.get("mixing_invariant_gram",False) or feature_options.get("canonical_temporal_axes",False):
+        model["source_event_time"]=times
+        model["source_event_count"]=event_count
     controls=shared_landmark_interval_readouts(times,event_count,event_score,time,train,reference,independent_unit);model.update(controls)
     return model
 

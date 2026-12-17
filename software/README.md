@@ -1,50 +1,127 @@
-# ReSPI 0.3.1
+# ReSPI | Reference-calibrated Source-specific Period Inference
 
-**ReSPI** stands for **Reference-calibrated Source-specific Period Inference**. It estimates source periods from measured time series and reference-trained source models. Prediction uses observed timestamps, masks, period bounds and measurements. Native mixed reporters use an information-conditioned mixture of reference calibrations; simultaneous abdominal ECG sensors use a shared-landmark renewal model. Both return one normalized predictive period distribution, its expectation, the average source expectation within each run, and the corresponding individual deviation.
+ReSPI estimates the clock of a named source from a mixed recording. Calibration accepts
+period marks, source-resolved waveforms, or both. A query includes the measured series,
+its time grid and its observation group. It contains no reference signals.
 
-## Predict from a fitted model
+## Install and run
 
-The installable distribution is `target-period-source-assignment`, and its prediction entry point is `predict_source_assignment`. Install the supplied wheel in an environment with its declared dependencies. From the extracted project root:
+From the checkout root, run `python -m pip install ./software` with Python 3.11+
+and `python examples/clock_invariance_example.py` in a fresh directory.
+The example calibrates on constructed reference runs and tests the mixed traces:
 
-    python -m pip install release/target_period_source_assignment-0.3.1-py3-none-any.whl
-    python -m predict_source_assignment --input data/sota_dev/recomputed_clean/lemna_task_period_acf_input.parquet --model results/0.3.1/unified_model.npz --output native.csv
+~~~bash
+python -m respi predict --input respi_demo/mixed.csv --model respi_demo/calibration.npz --input-time-unit h --output respi_demo/replayed.csv
+~~~
 
-Input Parquet columns are trace_id, run, condition, x and signal_y. x contains actual observation times. Retain the observed time coordinates when samples are missing. Keep the complete peer cohort of each run together. condition supplies labels for reported treatment contrasts.
+For your own recordings use a model calibrated for the same assay. A new fit
+uses case 0; a distributed study file can have another case index. For example,
+with your own fitted_model.npz and matching long table:
 
-Native output contains estimate_period, experiment_mean, individual_deviation and period_unit, with companion files for experiment means, contrasts and predictive probabilities. The shared-source ECG output uses estimate, group_mean, deviation and time_unit, with a companion source-distribution NPZ. Every reported period and deviation is derived from the final predictive distribution. Hour-specific aliases are supplied for hour-valued models. Biological effect comparisons average experiments within their declared control or pairing context.
+~~~bash
+python -m respi predict --input input.csv --model fitted_model.npz --input-time-unit h --output prediction.csv
+~~~
 
-For the supplied ECG model:
+The input CSV or Parquet table has columns
+trace_id, run, condition, x and signal_y. Supply one row per observed time in each
+trace. Assign the same run to jointly observed replicates, preserving all members.
+A condition is a report label only. The time units are s, min, h or d.
+For a detector-based model, keep the associated joblib file alongside its model.
+Load model and detector files only from trusted sources.
 
-    python -m predict_source_assignment --input data/external/adfecgdb/inputs.parquet --model results/0.3.1/adfecg_model.npz --output adfecg.csv
+~~~python
+import pandas as pd
+import respi
 
-Keep the detector .joblib beside its model as distributed. Simultaneous sensors in a run measure the same fetal source and receive the same source-period distribution. Direct fetal waveforms and expert landmarks enter reference training and evaluation; query prediction takes abdominal measurements alone. The supplied native and ECG models use hours and seconds, respectively. To change units, scale timestamps and both period bounds together and declare --time-unit.
+model = respi.load("fitted_model.npz", case=0)
+data = pd.read_csv("input.csv")
+prediction = respi.predict(model, data, input_time_unit="h")
+respi.write_predictions(prediction, "prediction.csv")
+~~~
 
-## Native source model
+## How the calibrated period is obtained
 
-The source operator evaluates harmonics and residual covariance on actual timestamps and observation masks. Each fitted reference calibration applies its recorded source operator and measurement coefficients, its training-only mean calibration, and a bounded Wasserstein affine transport of the raw-measurement individual density. This produces a complete period distribution for each reference calibration. Nonnegative interpolation weights depend continuously on the observed harmonic information and sum to one. Observation count and dataset name do not select a prediction head.
+The continuous model uses the projective source-clock law. At every candidate pair it
+fits temporal subspaces after removing the linear nuisance trend. The unordered clock
+mass is normalized before a signed assignment of the two sources. A second coordinate
+system uses the within-group contrast and the group mean. Its contribution follows
+from the relative contrast energies of the two calibration channels. Where those
+channels are unavailable the model uses the paired temporal geometry. The one-source
+case uses a single carrier field.
 
-The final mixture preserves its support and total probability. Its mean is the official period estimate; the finite-cohort mean averages these estimates. The distributions are calibrated predictive mass. Predictive-interval coverage requires separate calibration.
+At a fixed identifiable clock pair, projecting out the companion removes its arbitrary
+gain. At rank zero for the shared nuisance, the target's contrast cancels any common
+additive waveform at observed times. A common time-varying part of the target can also
+be removed in this limit. Coincident clocks identify the sum, not a unique decomposition.
+The harmonic gain readout uses a symmetric minimum-energy split on the diagonal.
+All supported periods are retained. No run names, cross-condition correspondences
+or dataset-specific coefficients are supplied at inference.
 
-The supplied model contains 30 reference-exclusion cases: deployment, experiment exclusions, and treatment/control exclusions. Each calibration records its own reference identities, independent units and exclusions. The archive native_reference_calibration_model.npz contains the fitted calibration parameters, source identities and training exclusions used for the benchmark model.
+A group mean and individual deviations have different sources of information.
+The fitted period law uses two orthogonal corrections when training references
+have more within-group variation than the carrier estimates. A peak distribution
+from differences between observations supplies the group shift. Within a run,
+a ridge direction combines Fourier phases with residual power. The calibration
+uses correlations on omitted training runs obtained from the block hat matrix.
+When the evidence for a displacement vanishes, its coefficient is zero. A group
+with only one member has no contrast correction. Keep the experimental time
+origin fixed across recordings and supply all observations of a group together.
 
-The native benchmark reference bank was trained with foreground periods, optical background-peak periods, and matched views made from the measured optical foreground/background components. The base background head used 506 qualified recordings from 17 runs. The refined background head used 635 distinct recordings from 13 runs across five weighted views; its foreground-period fit used 387 qualified recordings. These view rows are repeated measurements of the same sources. Foreground-label-matched scalar controls use the foreground periods and their group means. Query prediction uses No and peers alone. New cold fits without supplied background references use a No-peer proxy, which is a different supervision recipe from the supplied benchmark bank.
+The continuous period CDF is moved by a monotone map fixing both endpoints.
+Its transported quantiles give the point estimate and intervals. Posterior
+arrays contain the corresponding bin masses; use the supplied quantiles rather
+than treating the mass within a transported bin as uniform again. Harmonic
+amplitudes and phases describe the fitted signal in observation time and do
+not use this reporter-period calibration. Predictions need the matching
+distributed coefficients, including transport_gains and transport_direction.
 
-## Shared-source ECG model
+Each continuous record returns a posterior median, 90% and 95% intervals, activity,
+rhythmicity, a phase trajectory, a fundamental RMS amplitude envelope, a waveform,
+the log-envelope decay slope and angular-frequency uncertainty. The NPZ retains
+the full period distributions. Group initial moments summarize decoded coefficients;
+they are not shared phases. The five power cells summarize relative carrier power.
+Phase and amplitude are integrated over the full support; the compatibility fields
+for quadrature mass describe coverage of the active support. Missing-source periods
+use the uniform component of the clock law. Treatment contrasts are differences
+between means of the declared individual medians.
 
-Training uses expert fetal QRS landmarks and direct-source reference waveforms from training subjects. A histogram gradient-boosting detector learns from every timestamp using independently standardized sensor amplitudes, actual-time temporal neighborhoods, and derivative/curvature features. A source-level event stream enters a renewal likelihood with training-estimated event timing, clutter and missed-event terms. The learned foreground interval prior enters once. The output is a predictive distribution for the source's mean interbeat interval. Subject exclusion keeps held-out expert annotations out of fitted parameters.
+The separate event likelihood handles marked events with finite recording windows,
+gamma renewal times and Poisson clutter. Synchronous leads share one event source;
+the reported time is the window-level interval in seconds. Preserve all leads.
 
-## Fit and reproduce
+## Calibrate on a new system
 
-Replay the supplied models and complete comparisons:
+~~~powershell
+python -m respi fit --observations observations.npz --references references.npz --model fitted_model.npz --maxiter 900
+~~~
 
-    python experiments/evaluate_posterior_clock_ablations.py --family unified --stage all-evaluate --model results/0.3.1/unified_model.npz --device cpu
+For N records, L times, R runs and P candidate periods, observations.npz contains
+signal and mask of shape [N,L], time [L] in the model unit, tau_selected [N],
+period [P] in ascending order, trace_id and zero-based run_index [N], run_names [R]
+and the scalar time_unit. Use the physical origin of the recording as time zero.
+The mask, not a padded value, identifies missing observations.
 
-This evaluates native exclusions, controlled mixtures, shorter and missing acquisitions, the two 2021 reporter datasets, six SCN strata, coupled clocks and fetal ECG, then runs numerical validation. Results are written to results/0.3.1. See REPRODUCING.md for reference reuse and new-source fitting.
+The references dictionary declares training [N] (bool), source_id [N] and unit [N].
+It may supply reference and qualified [N], background_reference, background_qualified,
+background_source_id, foreground_waveform and background_waveform [N,L] with missing
+samples as NaN. Optional foreground_waveform_allowed and background_waveform_allowed
+masks explicitly delimit allowed training channels. Keep an unavailable waveform
+row entirely NaN. Scalar labels must be in the same units as the support.
 
-Native comparisons include reference/calibration removals, frozen-parameter structural ablations with training-only mean recalibration, and a matched-budget Density31 fit. ECG comparisons change one component at a time and retain same-detector event-mean, event-median and ridge controls. Tables identify fit policy, reference budget, coverage, convergence and applicability. Historical 0.2.4 predictions keep their original protocol labels.
+Use --single for one source. The API is model, summary = respi.fit(observations,
+references, background=True), then respi.save(model, "fitted_model.npz"). A new fit
+is stored as case 0. --checkpoint writes the fitted continuous parameter state.
+The benchmark commits each complete case atomically. A case is a calibration
+partition. Choose it by measurement design, never by its test error.
 
-## Dependencies and licenses
+For an event fit, supply prepared source ownership, times, event counts and mark
+probabilities via events=, with the allowed detector calibration in event_parameters=.
+The fit CLI equivalents are --events and --event-calibration.
 
-Python 3.11 or newer is required. The wheel declares NumPy, pandas, SciPy, PyTorch, PyArrow, scikit-learn 1.8.0 and joblib 1.5.2; the last two also load the fitted ECG detector. The numerical evaluation scripts use the same declared scientific Python dependencies.
+## Computing
 
-Original project code is licensed under MIT. Third-party software and source data retain their original terms. PhysioNet Abdominal and Direct Fetal ECG Database 1.0.0 uses ODC Attribution 1.0; its source, attribution and checksum records accompany the data. 
+The design matrices are shared by time grid and mask. Complete groups are processed
+together. The linear fields use PyTorch and select CUDA when capacity is available.
+Set RESPI_DEVICE=cpu or RESPI_DEVICE=cuda to select a backend explicitly.
+The same projection and clock law is used on both. Model files contain parameters
+only. The distributed example does not contain the original observations or test labels.

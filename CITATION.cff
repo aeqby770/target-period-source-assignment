@@ -1,8 +1,7 @@
 cff-version: 1.2.0
 message: Please cite this software when using it in research.
 title: "ReSPI: Reference-calibrated Source-specific Period Inference"
-version: 0.3.1
-date-released: 2026-11-16
+version: 0.4.0.dev1
 license: MIT
 repository-code: https://github.com/aeqby770/target-period-source-assignment
 authors:
