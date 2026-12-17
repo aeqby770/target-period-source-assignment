@@ -321,7 +321,7 @@ cohort_layer=pd.DataFrame({"case":layer_case.ravel(),"method":model_methods[laye
     "finite_cohort_mean_h":fresh["group_mean"][:,1:].ravel(),
     "population_location_h":fresh["population_location"][:,1:].ravel()})
 trace_run=frame[["trace_id","run"]].drop_duplicates().set_index("trace_id").run
-tree=ast.parse((root/"software/sota_marked_application.py").read_text(encoding="utf-8"))
+tree=ast.parse((root/"software/marked_events.py").read_text(encoding="utf-8"))
 evaluation=next(node.value.value for node in tree.body if isinstance(node,ast.Assign)
     and isinstance(node.targets[0],ast.Name) and node.targets[0].id=="task_transfer_report_stage")
 evaluation=evaluation.replace('assert np.isfinite(predictions.estimate_h).all()',
